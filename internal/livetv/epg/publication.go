@@ -83,12 +83,25 @@ func (p *Publisher) writeChunk(ctx context.Context, ids []string, now time.Time,
 			return storeError(err)
 		}
 		locked := make([]string, len(channels))
+		cutoff := now.Add(-livetv.GuidePast)
+		var oldChannels []string
+		var oldStarts []time.Time
 		for i, c := range channels {
 			locked[i] = c.ID
+			schedule := guide.channels[c.ID]
+			if schedule.key != c.Key {
+				continue
+			}
+			for _, r := range schedule.rows {
+				if r.Start.Before(cutoff) {
+					oldChannels = append(oldChannels, c.ID)
+					oldStarts = append(oldStarts, r.Start)
+				}
+			}
 		}
 
 		var programs plan
-		err = readTimelines(ctx, tx, locked, now.Add(-livetv.GuidePast), func(i int, stored []row) error {
+		err = readTimelines(ctx, tx, locked, cutoff, oldChannels, oldStarts, func(i int, stored []row) error {
 			c := channels[i]
 			schedule := guide.channels[c.ID]
 			if schedule.key != c.Key {

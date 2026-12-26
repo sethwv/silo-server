@@ -456,12 +456,30 @@ const rowColumns = `id, start_at, end_at, title, subtitle, description, season_n
 // readTimelines visits each locked channel in the database's id order,
 // including channels with no rows. Reuse the buffer across channels so a
 // batch of long schedules needs room for only the largest one at a time.
-func readTimelines(ctx context.Context, tx pgx.Tx, ids []string, from time.Time, visit func(int, []row) error) error {
+func readTimelines(ctx context.Context, tx pgx.Tx, ids []string, from time.Time, oldChannels []string, oldStarts []time.Time, visit func(int, []row) error) error {
 	if len(ids) == 0 {
 		return nil
 	}
+	if len(oldStarts) > 0 {
+		// Prune can delete expired rows without taking the channel lock.
+		// Wait for an ongoing prune, or hold the row until its update commits.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM tv_epg_programs
+			WHERE end_at <= $1 AND (channel_id, start_at) IN
+				(SELECT * FROM unnest($2::text[], $3::timestamptz[]))
+			ORDER BY channel_id, start_at FOR UPDATE`, from, oldChannels, oldStarts); err != nil {
+			return storeError(err)
+		}
+	}
+	// An incoming program can extend a stored one past the retention cutoff.
+	// Read its old start too, so publication updates the row instead of
+	// inserting a duplicate. The two arms are disjoint.
 	rows, err := tx.Query(ctx, `SELECT channel_id, `+rowColumns+` FROM tv_epg_programs
-		WHERE channel_id = ANY($1) AND end_at > $2 ORDER BY channel_id, start_at`, ids, from)
+		WHERE channel_id = ANY($1) AND end_at > $2
+		UNION ALL
+		SELECT channel_id, `+rowColumns+` FROM tv_epg_programs
+		WHERE end_at <= $2 AND (channel_id, start_at) IN
+			(SELECT * FROM unnest($3::text[], $4::timestamptz[]))
+		ORDER BY channel_id, start_at`, ids, from, oldChannels, oldStarts)
 	if err != nil {
 		return storeError(err)
 	}

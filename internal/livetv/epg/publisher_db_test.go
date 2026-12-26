@@ -118,6 +118,31 @@ func TestPublishKeepsProgramIDsDB(t *testing.T) {
 	f.noOverlaps(channel)
 }
 
+func TestPublishReconcilesProgramPastRetentionDB(t *testing.T) {
+	f := newGuideFixture(t)
+	ctx := context.Background()
+	channel := f.channel("News", "news.example")
+	source := f.guideSource("retention", "guide.xml")
+	f.mapTo(channel, source, "news.example")
+
+	cutoff := f.now.Add(-livetv.GuidePast)
+	original := keyed("news.example", "original", cutoff.Add(-2*time.Hour), 60)
+	f.exec(`INSERT INTO tv_epg_programs (id, channel_id, start_at, end_at, title, origin, epg_source_id, epg_generation)
+		VALUES ($1, $2, $3, $4, $5, 'xmltv', $6, $7)`,
+		f.prefix+"old", channel, original.StartAt, original.EndAt, original.Title, source.ID, source.ConfigGeneration)
+
+	extended := original
+	extended.Title = "extended"
+	extended.EndAt = cutoff.Add(time.Hour)
+	if _, err := f.publisher.Publish(ctx, source.ID, source.ConfigGeneration, programsOf(extended)); err != nil {
+		t.Fatalf("publish extended program: %v", err)
+	}
+	rows := f.rows(channel, original.StartAt)
+	if len(rows) != 1 || rows[0].ID != f.prefix+"old" || rows[0].Title != extended.Title || !rows[0].End.Equal(extended.EndAt) {
+		t.Errorf("rows = %v; want the existing program updated in place", rows)
+	}
+}
+
 // noOverlaps reports rows of a channel that share a start or overlap.
 func (f *guideFixture) noOverlaps(channel string) {
 	f.t.Helper()
